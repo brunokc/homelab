@@ -1,0 +1,99 @@
+#!/bin/bash
+#
+
+set -x
+
+# Configuration needed:
+#
+# DOMAIN=<domain to add>
+# DNS_VIEW=<DNS view to be updated>
+# NAME_SERVER_NAME=<name server name without domain>
+# IP=<ipv4 address>
+# IPv6=<ipv6 address>
+# DNS_SERVER_IP=<ipv4 address of the DNS server>
+# BIND_KEY_FILE=<path to key file used to update DNS server>
+BASE_LOCATION=$(dirname $0)
+CONFIG_FILE="$(basename $0).conf"
+CONFIG_LOCATIONS=". ../etc"
+for dir in $CONFIG_LOCATIONS; do
+    conf=$(realpath $BASE_LOCATION/$dir/$CONFIG_FILE)
+    if [ -f $conf ]; then
+        echo "Loading configuration from $conf..."
+        source $conf
+        break
+    fi
+done
+
+if [ -z $DOMAIN ]; then
+    echo "Missing configuration file. Please create a file called $CONFIG_FILE in one location of \"$CONFIG_LOCATIONS\""
+    exit 1
+fi
+
+NS_FULL_NAME=$NS.$DOMAIN
+ZONE_FILE=tmp.$DOMAIN.zone
+CERTBOT_DNS_UPDATE_KEY=certbot-dns-update-key
+
+DEBUG=0
+if [ "$1" == "debug" ]; then
+    echo "Running in debug mode."
+    DEBUG=1
+fi
+
+# Activate a temporary domain in the external view so that certbot
+# can see the TXT records.
+
+# Read key name and secret from key file
+while IFS=' ;"\{' read token value rest; do
+    case $token in
+        "key") key_name=$value ;;
+        "algorithm") key_algo=$value ;;
+        "secret") key_secret=$value ;;
+    esac
+done < $BIND_KEY_FILE
+
+if [ -z "$key_name" -o -z "$key_algo" -o -z "$key_secret" ]; then
+    echo "Invalid key information."
+    exit 1
+fi
+
+#if [ $DEBUG -eq 1 ]; then
+#    echo "name: |$key_name|"
+#    echo "algo: |$key_algo|"
+#    echo "secret: |$key_secret|"
+#fi
+
+# First, remove temporary home.kraychete.com domain from the external view
+RNDC=/usr/sbin/rndc
+CMD="$RNDC delzone -clean $DOMAIN in $DNS_VIEW"
+if [ $DEBUG -eq 1 ]; then
+    echo "[Debug] Would use rndc command:"
+    echo $CMD
+else
+    eval $CMD || true
+fi
+
+# Delete NS record and glue record
+nsupdate_file=$(mktemp)
+cat << EOM > $nsupdate_file
+server $DNS_SERVER_IP
+key $key_algo:$key_name $key_secret
+update delete $DOMAIN NS
+update delete $NS_FULL_NAME
+show
+send
+answer
+EOM
+
+if [ $DEBUG -eq 1 ]; then
+    echo "[Debug] Would use nsupdate file $nsupdate_file with contents:"
+    cat $nsupdate_file
+else
+    nsupdate < $nsupdate_file
+    rm $nsupdate_file
+fi
+
+#if [ $DEBUG -eq 1 ]; then
+#    echo "[Debug] would remove files /var/lib/named/dyn/$ZONE_FILE*"
+#else
+#    rm /var/lib/named/dyn/$ZONE_FILE*
+#fi

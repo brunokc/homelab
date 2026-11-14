@@ -1,0 +1,130 @@
+#!/bin/bash
+#
+
+#set -x
+
+# Configuration needed:
+#
+# DOMAIN=<domain to add>
+# DNS_VIEW=<DNS view to be updated>
+# NAME_SERVER_NAME=<name server name without domain>
+# IP=<ipv4 address>
+# IPv6=<ipv6 address>
+# DNS_SERVER_IP=<ipv4 address of the DNS server>
+# BIND_KEY_FILE=<path to key file used to update DNS server>
+BASE_LOCATION=$(dirname $0)
+CONFIG_FILE="$(basename $0).conf"
+CONFIG_LOCATIONS=". ../etc"
+for dir in $CONFIG_LOCATIONS; do
+    conf=$(realpath $BASE_LOCATION/$dir/$CONFIG_FILE)
+    if [ -f $conf ]; then
+        echo "Loading configuration from $conf..."
+        source $conf
+        break
+    fi
+done
+
+if [ -z $DOMAIN ]; then
+    echo "Missing configuration file. Please create a file called $CONFIG_FILE in one location of \"$CONFIG_LOCATIONS\""
+    exit 1
+fi
+
+
+NS_FULL_NAME=$NS.$DOMAIN
+ZONE_FILE=tmp.$DOMAIN.zone
+CERTBOT_DNS_UPDATE_KEY=certbot-dns-update-key
+
+DEBUG=0
+if [ "$1" == "debug" ]; then
+    echo "Running in debug mode."
+    DEBUG=1
+fi
+
+# Activate a temporary domain in the external view so that certbot
+# can see the TXT records.
+
+# Read key name and secret from key file
+while IFS=' ;"\{' read token value rest; do
+    case $token in
+        "key") key_name=$value ;;
+        "algorithm") key_algo=$value ;;
+        "secret") key_secret=$value ;;
+    esac
+done < $BIND_KEY_FILE
+
+if [ -z "$key_name" -o -z "$key_algo" -o -z "$key_secret" ]; then
+    echo "Invalid key information."
+    exit 1
+fi
+
+#if [ $DEBUG -eq 1 ]; then
+#    echo "name: |$key_name|"
+#    echo "algo: |$key_algo|"
+#    echo "secret: |$key_secret|"
+#fi
+
+# Add a NS record and a glue record pointing to the new temporary domain
+# Delete any existing record if necessary
+existing_rr=$(dig -y $key_algo:$key_name:$key_secret $DOMAIN | grep "^$DOMAIN" | cut -f 4)
+if [ -n "$existing_rr" ]; then
+    delete_rr_cmd="update delete $DOMAIN $existing_rr"
+fi
+
+nsupdate_file=$(mktemp)
+cat << EOM > $nsupdate_file
+server $DNS_SERVER_IP
+key $key_algo:$key_name $key_secret
+$delete_rr_cmd
+update add $DOMAIN 600 NS $NS_FULL_NAME.
+update add $NS_FULL_NAME 600 A $IP
+update add $NS_FULL_NAME 600 AAAA $IPv6
+show
+send
+answer
+EOM
+
+if [ $DEBUG -eq 1 ]; then
+    echo "[Debug] Would use nsupdate file $nsupdate_file with contents:"
+    cat $nsupdate_file
+else
+    nsupdate < $nsupdate_file
+    rm $nsupdate_file
+fi
+
+# Add the new zone
+TIMESTAMP=$(date "+%Y%m%d%H")
+cat << EOM > /var/lib/named/dyn/$ZONE_FILE
+\$ORIGIN .
+\$TTL 5d
+$DOMAIN.      IN SOA  $NS_FULL_NAME. hostmaster.$DOMAIN. (
+        $TIMESTAMP ; serial
+        6h      ; refresh
+        1h      ; retry
+        1w      ; expire
+        5d      ; minimum
+        )
+        NS  $NS_FULL_NAME.
+        A   $IP
+        AAAA    $IPv6
+
+\$ORIGIN $DOMAIN.
+$NS     A   $IP
+        AAAA    $IPv6
+EOM
+chown named:named /var/lib/named/dyn/$ZONE_FILE
+
+RNDC=/usr/sbin/rndc
+CMDS=""
+if [ -n "$existing_rr" ]; then
+    CMDS="$CMDS $RNDC delzone -clean $DOMAIN in $DNS_VIEW; 2>&1 > /dev/null"
+fi
+CMDS="$CMDS $RNDC addzone $DOMAIN in $DNS_VIEW \
+      '{ type master; file \"dyn/$ZONE_FILE\";
+      update-policy { grant $CERTBOT_DNS_UPDATE_KEY zonesub TXT; }; };'"
+
+if [ $DEBUG -eq 1 ]; then
+    echo "[Debug] Would use rndc command:"
+    echo $CMDS
+else
+    eval $CMDS || true
+fi
