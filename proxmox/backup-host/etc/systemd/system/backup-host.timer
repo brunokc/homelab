@@ -4,6 +4,7 @@ Description=Daily host backups
 [Timer]
 OnCalendar=*-*-* 01:00
 RandomizedDelaySec=1h
+FixedRandomDelay=true
 Persistent=true
 
 [Install]

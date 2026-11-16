@@ -1,5 +1,21 @@
 #!/bin/bash
+
 set -o pipefail
+
+STAMP=/var/lib/backup-host/last-success
+# Skip if a backup succeeded in the last 20h
+MIN_AGE=$((20*3600))
+
+mkdir -p "$(dirname "$STAMP")"
+
+# Exit quietly if another run holds the lock
+exec 9>/run/backup-host.lock
+flock -n 9 || exit 0
+
+if [ -f "$STAMP" ] && [ $(( $(date +%s) - $(stat -c %Y "$STAMP") )) -lt $MIN_AGE ]; then
+    echo "Host backup already succeeded recently, skipping"
+    exit 0
+fi
 
 LOGFILE=$(mktemp)
 trap 'rm -f "$LOGFILE"' EXIT
@@ -10,6 +26,8 @@ eval "${cmd}" >>"$LOGFILE" 2>&1
 STATUS=$?
 
 if [ $STATUS -eq 0 ]; then
+    # Only record success so failed backups retry on the next trigger
+    touch "$STAMP"
     SUBJECT="[$(hostname)] Host backup SUCCEEDED"
 else
     SUBJECT="[$(hostname)] Host backup FAILED (exit $STATUS)"
