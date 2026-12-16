@@ -16,11 +16,7 @@ cp -aruv . /
 
    `chmod 600 /usr/local/etc/pbs-host-backup-token`
 
-3. Enable the service:
-
-   `systemctl enable backup-host.service`
-
-4. Enable the timer and start it:
+3. Enable the timer and start it:
 
    `systemctl enable --now backup-host.timer`
 
