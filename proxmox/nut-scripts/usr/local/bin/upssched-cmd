@@ -6,4 +6,6 @@
 # from your AT lines.
 #
 
-/usr/local/sbin/ups-ntfy $1
+NTFY_CHANNEL="update-me"
+
+/usr/local/sbin/ups-ntfy -c "$NTFY_CHANNEL" "$1"
